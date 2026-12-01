@@ -209,9 +209,9 @@ printf 'running\\n' > ${q_status}
 digest_for_pkg() {
 	pkg="$1"
 	body=$(cat)
-	name_line=$(printf '%s' "$body" | tr ',' '\\n' | grep -n -F "\\"name\\": \\"$pkg\\"" | head -1 | cut -d: -f1)
+	name_line=$( { printf '%s' "$body" | tr ',' '\\n' | grep -n -F "\\"name\\": \\"$pkg\\"" | head -1 | cut -d: -f1; } 2>/dev/null )
 	[ -n "$name_line" ] || return 1
-	printf '%s' "$body" | tr ',' '\\n' | tail -n +"$name_line" | grep -m1 -o 'sha256:[0-9a-f]*' | sed 's/sha256://'
+	{ printf '%s' "$body" | tr ',' '\\n' | tail -n +"$name_line" | grep -m1 -o 'sha256:[0-9a-f]*' | sed 's/sha256://'; } 2>/dev/null
 }
 expected_sha=""
 for api_url in ${apis}; do
