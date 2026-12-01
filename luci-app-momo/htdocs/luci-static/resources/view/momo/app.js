@@ -183,24 +183,79 @@ return view.extend({
                     const version = rawVersion.replace(/^v/, '');
                     if (!version) return;
 
-                    ui.showModal(_('Updating Sing-Box'), [
-                        E('p', { class: 'spinning' }, _('Downloading and installing, please wait...'))
-                    ]);
+                    const showResult = function(log, success) {
+                        ui.showModal(_('Updating Sing-Box'), [
+                            E('p', { style: success ? 'color: green;' : 'color: red;' },
+                                success ? _('Update finished successfully.') : _('Update failed. See the log below.')),
+                            E('pre', { style: 'white-space: pre-wrap; max-height: 300px; overflow: auto; text-align: left;' }, log || ''),
+                            E('div', { class: 'right' }, [
+                                E('button', { class: 'btn', click: function() { ui.hideModal(); location.reload(); } }, _('Close'))
+                            ])
+                        ]);
+                    };
 
-                    return momo.updateSingbox(version, mirror).then((res) => {
+                    const showError = function(msg) {
                         ui.showModal(_('Updating Sing-Box'), [
-                            E('pre', { style: 'white-space: pre-wrap' }, res.result || res),
+                            E('pre', { style: 'white-space: pre-wrap; color: red;' }, String(msg)),
                             E('div', { class: 'right' }, [
                                 E('button', { class: 'btn', click: function() { ui.hideModal(); location.reload(); } }, _('Close'))
                             ])
                         ]);
+                    };
+
+                    // Live log modal + polling loop. The update runs as a
+                    // background job on the router, so the browser polls its
+                    // status instead of waiting on one RPC call (LuCI aborts
+                    // that wait after 20 s). Stops when the job is done, when
+                    // the modal is dismissed, or after ~20 minutes.
+                    const startPolling = function() {
+                        const statusEl = E('p', { class: 'spinning' }, _('Updating, please wait...'));
+                        const logEl = E('pre', { style: 'white-space: pre-wrap; max-height: 300px; overflow: auto; text-align: left;' }, '');
+                        ui.showModal(_('Updating Sing-Box'), [
+                            statusEl,
+                            logEl,
+                            E('div', { class: 'right' }, [
+                                E('button', { class: 'btn', click: function() { ui.hideModal(); } }, _('Close'))
+                            ])
+                        ]);
+                        const poll = function(left) {
+                            if (!document.body.contains(logEl)) return;
+                            if (left <= 0) {
+                                statusEl.className = '';
+                                statusEl.textContent = _('Still running after 20 minutes. The update continues in the background; reload the page to check the result.');
+                                return;
+                            }
+                            momo.updateSingboxStatus().then((st) => {
+                                if (!document.body.contains(logEl)) return;
+                                if (st.log != null) {
+                                    logEl.textContent = st.log;
+                                    logEl.scrollTop = logEl.scrollHeight;
+                                }
+                                if (st.done) {
+                                    showResult(st.log || '', st.success);
+                                } else {
+                                    setTimeout(function() { poll(left - 1); }, 2000);
+                                }
+                            }).catch((err) => {
+                                showError(err);
+                            });
+                        };
+                        setTimeout(function() { poll(600); }, 1000);
+                    };
+
+                    momo.updateSingbox(version, mirror).then((res) => {
+                        if (res.started === false) {
+                            if (res.running) {
+                                // An update is already running: follow its log.
+                                startPolling();
+                            } else {
+                                showError(res.result || _('Failed to start update'));
+                            }
+                            return;
+                        }
+                        startPolling();
                     }).catch((err) => {
-                        ui.showModal(_('Updating Sing-Box'), [
-                            E('pre', { style: 'white-space: pre-wrap; color: red;' }, String(err)),
-                            E('div', { class: 'right' }, [
-                                E('button', { class: 'btn', click: function() { ui.hideModal(); location.reload(); } }, _('Close'))
-                            ])
-                        ]);
+                        showError(err);
                     });
                 }
             }, _('Install'));

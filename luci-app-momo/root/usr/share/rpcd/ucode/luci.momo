@@ -17,6 +17,48 @@ function strip_ansi(output) {
 	return output;
 }
 
+// Sing-box self-update runs as a detached background job: fetching the
+// digest, downloading ~30 MB, installing and restarting takes far longer
+// than LuCI's 20 s RPC timeout and uhttpd's 60 s script timeout, so a
+// synchronous RPC call can never wait for it. The job writes its output
+// to UPDATE_LOG and its state to UPDATE_STATUS; the browser polls
+// update_singbox_status instead of waiting on one call.
+const UPDATE_LOG = '/tmp/momo_singbox_update.log';
+const UPDATE_STATUS = '/tmp/momo_singbox_update.status';
+const UPDATE_PID = '/tmp/momo_singbox_update.pid';
+const UPDATE_SCRIPT = '/tmp/momo_singbox_update.sh';
+const UPDATE_LOG_MAX = 8192;
+
+// True while an update job is alive. The status file says "running" while
+// the job lives; the pid file lets us spot a stale "running" left behind
+// by a reboot or a killed job.
+function update_job_running() {
+	const st = trim(readfile(UPDATE_STATUS) ?? '');
+	if (st != 'running')
+		return false;
+	const pid = int(trim(readfile(UPDATE_PID) ?? '0'));
+	if (pid <= 0)
+		return false;
+	return system(`kill -0 ${pid} 2>/dev/null`) == 0;
+}
+
+// Tail of the update log (same pattern as get_log).
+function update_log_tail() {
+	const st = stat(UPDATE_LOG);
+	if (!st)
+		return '';
+	const f = open(UPDATE_LOG, 'r');
+	if (!f)
+		return '';
+	if (st.size > UPDATE_LOG_MAX) {
+		f.seek(st.size - UPDATE_LOG_MAX);
+		f.read('line');
+	}
+	const content = f.read('all') ?? '';
+	f.close();
+	return content;
+}
+
 const methods = {
 	get_paths: {
 		call: function() {
@@ -98,7 +140,7 @@ const methods = {
 			let version = req.args?.version;
 			const mirror = req.args?.mirror ?? 'auto';
 			if (!version || !match(version, /^[a-zA-Z0-9._-]+$/)) {
-				return { result: 'Invalid version specified' };
+				return { started: false, running: false, result: 'Invalid version specified' };
 			}
 			version = replace(version, /^v/, '');
 			const tag = 'v' + version;
@@ -111,7 +153,7 @@ const methods = {
 			const arch_match = match(os_release, /OPENWRT_ARCH="?([^"\n]+)"?/);
 			const arch = arch_match ? arch_match[1] : null;
 			if (!arch || !match(arch, /^[a-zA-Z0-9._-]+$/)) {
-				return { result: 'Cannot determine OpenWrt architecture (OPENWRT_ARCH missing in /etc/os-release). Update aborted.' };
+				return { started: false, running: false, result: 'Cannot determine OpenWrt architecture (OPENWRT_ARCH missing in /etc/os-release). Update aborted.' };
 			}
 			const use_apk = !!stat('/usr/bin/apk');
 			const pkg = `sing-box_${version}_openwrt_${arch}.${use_apk ? 'apk' : 'ipk'}`;
@@ -136,46 +178,102 @@ const methods = {
 				api_urls = [api_url, mirror_prefix.ghfast + api_url, mirror_prefix.ghproxy + api_url];
 			}
 
-			// fetch the official digest for our asset
-			let expected_sha = null;
-			for (let url in api_urls) {
-				const p = popen(`curl -fsSL --connect-timeout 15 ${sh_quote(url)} 2>/dev/null`);
-				if (!p) continue;
-				const body = p.read('all') ?? '';
-				const code = p.close();
-				if (code != 0 || body == '') continue;
-				let release = null;
-				try { release = json(body); } catch (e) { }
-				if (release && type(release.assets) == 'array') {
-					for (let asset in release.assets) {
-						if (asset.name == pkg && asset.digest && substr(asset.digest, 0, 7) == 'sha256:') {
-							expected_sha = substr(asset.digest, 7);
-							break;
-						}
-					}
-				}
-				if (expected_sha) break;
-			}
-			if (!expected_sha || !match(expected_sha, /^[a-f0-9]{64}$/)) {
-				return { result: `Official SHA256 digest for ${pkg} could not be obtained. Update aborted, nothing was installed.` };
-			}
+			if (update_job_running())
+				return { started: false, running: true, result: 'Sing-box update already in progress' };
 
+			// The whole update runs as a detached background job (digest fetch,
+			// download, verify, install, restart) and writes its output to
+			// UPDATE_LOG. The caller returns immediately; the browser polls
+			// update_singbox_status for progress.
 			const q_pkg = sh_quote(pkg);
-			const q_sha = sh_quote(expected_sha);
+			const q_log = sh_quote(UPDATE_LOG);
+			const q_status = sh_quote(UPDATE_STATUS);
+			const q_pid = sh_quote(UPDATE_PID);
+			const q_script = sh_quote(UPDATE_SCRIPT);
 			let downloads = '';
 			for (let i = 0; i < length(download_urls); i++) {
-				downloads += `${i > 0 ? ' || ' : ''}curl -fsSL --connect-timeout 15 -o ${q_pkg} ${sh_quote(download_urls[i])}`;
+				downloads += `${i > 0 ? ' || ' : ''}curl -fsSL --connect-timeout 15 --max-time 300 -o ${q_pkg} ${sh_quote(download_urls[i])}`;
+			}
+			let apis = '';
+			for (let i = 0; i < length(api_urls); i++) {
+				apis += `${i > 0 ? ' ' : ''}${sh_quote(api_urls[i])}`;
 			}
 			const install_cmd = use_apk ? `apk add --allow-untrusted ${q_pkg}` : `opkg install ${q_pkg}`;
-			const cmd = `{ cd /tmp && rm -f ${q_pkg} && (${downloads}) && actual=$(sha256sum ${q_pkg} | cut -d ' ' -f 1) && if [ "$actual" != ${q_sha} ]; then echo "SHA256 mismatch for ${pkg}:"; echo "  expected: ${expected_sha}"; echo "  actual:   $actual"; echo "Update aborted, nothing was installed."; rm -f ${q_pkg}; exit 1; fi && echo "SHA256 verified: $actual" && ${install_cmd} && rm -f ${q_pkg} && /etc/init.d/momo restart; } 2>&1`;
+			const job = `#!/bin/sh
+# momo sing-box update job (started from LuCI, runs detached)
+echo $$ > ${q_pid}
+printf 'running\\n' > ${q_status}
+(
+# Extract the official sha256 digest for a package from a GitHub release
+# JSON body on stdin. The asset's "digest" field follows its "name" field.
+digest_for_pkg() {
+	pkg="$1"
+	body=$(cat)
+	name_line=$(printf '%s' "$body" | tr ',' '\\n' | grep -n -F "\\"name\\": \\"$pkg\\"" | head -1 | cut -d: -f1)
+	[ -n "$name_line" ] || return 1
+	printf '%s' "$body" | tr ',' '\\n' | tail -n +"$name_line" | grep -m1 -o 'sha256:[0-9a-f]*' | sed 's/sha256://'
+}
+expected_sha=""
+for api_url in ${apis}; do
+	if [ -z "$expected_sha" ]; then
+		body=$(curl -fsSL --connect-timeout 15 --max-time 30 "$api_url" 2>/dev/null) && expected_sha=$(printf '%s' "$body" | digest_for_pkg ${q_pkg})
+	fi
+done
+if [ -z "$expected_sha" ]; then
+	echo "Official SHA256 digest for ${pkg} could not be obtained. Update aborted, nothing was installed."
+	exit 1
+fi
+if [ "$(printf '%s' "$expected_sha" | wc -c)" -ne 64 ] || [ -n "$(printf '%s' "$expected_sha" | tr -d '0-9a-f')" ]; then
+	echo "Invalid SHA256 digest received. Update aborted, nothing was installed."
+	exit 1
+fi
+cd /tmp && rm -f ${q_pkg} && (${downloads}) && actual=$(sha256sum ${q_pkg} | cut -d ' ' -f 1) && if [ "$actual" != "$expected_sha" ]; then echo "SHA256 mismatch for ${pkg}:"; echo "  expected: $expected_sha"; echo "  actual:   $actual"; echo "Update aborted, nothing was installed."; rm -f ${q_pkg}; exit 1; fi && echo "SHA256 verified: $actual" && ${install_cmd} && rm -f ${q_pkg} && /etc/init.d/momo restart
+)
+rc=$?
+if [ "$rc" -eq 0 ]; then
+	echo "Sing-box update finished successfully."
+else
+	echo "Sing-box update failed (exit code $rc)."
+fi
+printf 'done %s\\n' "$rc" > ${q_status}
+exit "$rc"
+`;
 
-			const process = popen(cmd);
-			let output = '';
-			if (process) {
-				output = process.read('all');
-				process.close();
+			// Drop stale state from any previous run, then launch the job
+			// detached. The status file only reappears once the job itself
+			// writes it, so a poll in between sees "not started yet" rather
+			// than a stale result.
+			system(`rm -f ${q_status} ${q_pid} ${q_log}`);
+			const f = open(UPDATE_SCRIPT, 'w');
+			if (!f)
+				return { started: false, running: false, result: 'Could not write the update job script' };
+			f.write(job);
+			f.close();
+			if (system(`chmod +x ${q_script}`) != 0)
+				return { started: false, running: false, result: 'Could not prepare the update job script' };
+			if (system(`setsid ${q_script} > ${q_log} 2>&1 < /dev/null &`) != 0)
+				return { started: false, running: false, result: 'Could not start the update job' };
+			return { started: true, running: true };
+		}
+	},
+	update_singbox_status: {
+		call: function() {
+			const st = trim(readfile(UPDATE_STATUS) ?? '');
+			if (st == '') {
+				// No status file yet: the job has not written anything
+				// (just started, or never started). Not done, keep polling.
+				return { running: false, done: false, success: false, log: update_log_tail() };
 			}
-			return { result: output };
+			if (st == 'running') {
+				if (update_job_running()) {
+					return { running: true, done: false, success: false, log: update_log_tail() };
+				}
+				// Stale "running" (reboot or killed job): the job is gone.
+				return { running: false, done: true, success: false, log: update_log_tail() + '\nUpdate job is no longer running.' };
+			}
+			const m = match(st, /^done ([0-9]+)$/);
+			const code = m ? int(m[1]) : 1;
+			return { running: false, done: true, success: code == 0, log: update_log_tail() };
 		}
 	},
 	check_profile: {

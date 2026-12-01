@@ -5,7 +5,7 @@
             "uci": [ "momo" ],
             "ubus": {
                 "rc": [ "list" ],
-                "luci.momo": [ "get_paths", "version", "profile", "get_identifiers", "get_log" ]
+                "luci.momo": [ "get_paths", "version", "profile", "get_identifiers", "get_log", "update_singbox_status" ]
             },
             "file": {
                 "/etc/momo/profiles/*": ["list", "read"],

@@ -58,6 +58,12 @@ const callMomoUpdateSingbox = rpc.declare({
     expect: { '': {} }
 });
 
+const callMomoUpdateSingboxStatus = rpc.declare({
+    object: 'luci.momo',
+    method: 'update_singbox_status',
+    expect: { '': {} }
+});
+
 const callMomoCheckProfile = rpc.declare({
     object: 'luci.momo',
     method: 'check_profile',
@@ -164,6 +170,10 @@ return baseclass.extend({
 
     updateSingbox: function (version, mirror) {
         return callMomoUpdateSingbox(version, mirror || 'auto');
+    },
+
+    updateSingboxStatus: function () {
+        return callMomoUpdateSingboxStatus();
     },
 
     checkProfile: function (path) {
