@@ -1,7 +1,7 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.4",
-  "serialNumber": "urn:uuid:453c4d78-7a28-5107-b5a6-2b306ff4769e",
+  "serialNumber": "urn:uuid:1708c39c-f619-5e03-8d5e-bf009203d9df",
   "version": 1,
   "metadata": {
     "timestamp": "2026-12-14T01:25:44Z"
@@ -9,12 +9,12 @@
   "components": [
     {
       "name": "luci-app-momo",
-      "version": "1.2.2-r15",
+      "version": "1.2.2-r16",
       "type": "application"
     },
     {
       "name": "momo",
-      "version": "2026.10.14-r15",
+      "version": "2026.10.14-r16",
       "type": "application",
       "licenses": [
         {
