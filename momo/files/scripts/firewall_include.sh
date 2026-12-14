@@ -13,16 +13,7 @@ config_get tun_inbound_tag "core" "tun_inbound_tag"
 
 if [ "$enabled" = 1 ] && [ "$core_only" = 0 ] && [ "$proxy_enabled" = 1 ]; then
 	if [ "$tcp_mode" = "tun" ] || [ "$udp_mode" = "tun" ]; then
-		tun_device=$(ucode -S -e "
-			import { load_profile } from '/etc/momo/ucode/include.uc';
-			const p = load_profile();
-			for (let i in (p.inbounds ?? [])) {
-				if (i.tag == '$tun_inbound_tag' && i.type == 'tun' && i.interface_name) {
-					print(i.interface_name);
-					break;
-				}
-			}
-		")
+		tun_device=$(get_tun_device "$tun_inbound_tag")
 		if [ -n "$tun_device" ]; then
 			for chain in input forward; do
 				handles=$(nft --json list chain inet fw4 "$chain" 2>/dev/null | jsonfilter -q -e "@['nftables'][*]['rule']" | jsonfilter -q -a -e "@[@['comment']='momo']" | jsonfilter -q -a -e "@[*]['handle']")

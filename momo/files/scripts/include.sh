@@ -40,6 +40,7 @@ DEBUG_LOG_PATH="$LOG_DIR/debug.log"
 TEMP_DIR="/var/run/momo"
 PID_FILE_PATH="$TEMP_DIR/momo.pid"
 STARTED_FLAG_PATH="$TEMP_DIR/started.flag"
+HIJACKED_FLAG_PATH="$TEMP_DIR/hijacked.flag"
 BRIDGE_NF_CALL_IPTABLES_FLAG_PATH="$TEMP_DIR/bridge_nf_call_iptables.flag"
 BRIDGE_NF_CALL_IP6TABLES_FLAG_PATH="$TEMP_DIR/bridge_nf_call_ip6tables.flag"
 
@@ -75,6 +76,7 @@ get_paths() {
 	json_add_string temp_dir "$TEMP_DIR"
 	json_add_string pid_file_path "$PID_FILE_PATH"
 	json_add_string started_flag_path "$STARTED_FLAG_PATH"
+	json_add_string hijacked_flag_path "$HIJACKED_FLAG_PATH"
 	json_add_string bridge_nf_call_iptables_flag_path "$BRIDGE_NF_CALL_IPTABLES_FLAG_PATH"
 	json_add_string bridge_nf_call_ip6tables_flag_path "$BRIDGE_NF_CALL_IP6TABLES_FLAG_PATH"
 
@@ -123,4 +125,40 @@ prepare_files() {
 
 log() {
 	echo "[$(date "+%Y-%m-%d %H:%M:%S")] [$1] $2" >> "$APP_LOG_PATH"
+}
+
+# TUN online check that does not depend on ip-full/jsonfilter: a busybox
+# upgrade can clobber /sbin/ip with the applet (no -j) while the apk db
+# still lists ip-full as installed, which made the old
+# `ip -j link show | jsonfilter` check fail forever and killed a healthy
+# core after tun_timeout (2026-12-14). /sys flags need no external tool
+# beyond cat; plain `ip link show` (busybox can do it) is the fallback
+# for the unlikely case sysfs has no entry for the device.
+tun_device_online() {
+	local dev="$1" flags
+	case "$dev" in ''|*/*) return 1 ;; esac
+	if [ -r "/sys/class/net/$dev/flags" ]; then
+		flags=$(cat "/sys/class/net/$dev/flags" 2>/dev/null)
+		case "$flags" in
+			# IFF_UP is bit 0; same semantics as the old flags=[UP] check
+			0x*) [ $((flags & 1)) -eq 1 ] ;;
+			*) return 1 ;;
+		esac
+		return
+	fi
+	ip link show dev "$dev" 2>/dev/null | grep -q '[<,]UP[,>]'
+}
+
+# print the TUN interface_name from the profile, by inbound tag
+get_tun_device() {
+	ucode -S -e "
+		import { load_profile } from '/etc/momo/ucode/include.uc';
+		const p = load_profile();
+		for (let i in (p.inbounds ?? [])) {
+			if (i.tag == '$1' && i.type == 'tun' && i.interface_name) {
+				print(i.interface_name);
+				break;
+			}
+		}
+	"
 }
