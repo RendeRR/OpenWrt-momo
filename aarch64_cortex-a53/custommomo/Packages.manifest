@@ -1,5 +1,5 @@
 Package: luci-app-momo
-Version: 1.2.2-r14
+Version: 1.2.2-r15
 Depends: libc, luci-base, momo
 Provides: luci-app-momo-any
 Source: /home/runner/work/OpenWrt-momo/OpenWrt-momo/momo-source/luci-app-momo
@@ -11,7 +11,7 @@ Installed-Size: 54711
 Description: LuCI Support for momo
 
 Package: momo
-Version: 2026.10.14-r14
+Version: 2026.10.14-r15
 Depends: ca-bundle, curl, firewall4, ip-full, kmod-dummy, kmod-inet-diag, kmod-nft-socket, kmod-nft-tproxy, kmod-tun, libc
 Provides: momo-any
 Source: /home/runner/work/OpenWrt-momo/OpenWrt-momo/momo-source/momo
@@ -20,6 +20,6 @@ Section: net
 URL: https://github.com/nikkinikki-org
 Maintainer: Joseph Mory <morytyann@gmail.com>
 Architecture: aarch64_cortex-a53
-Installed-Size: 275056
+Installed-Size: 277692
 Description: Transparent Proxy with sing-box on OpenWrt.
 
