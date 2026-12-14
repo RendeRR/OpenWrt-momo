@@ -27,6 +27,28 @@ cleanup_fw4_rules() {
 	done
 }
 
+# TUN online check that does not depend on ip-full/jsonfilter: a busybox
+# upgrade can clobber /sbin/ip with the applet (no -j) while the apk db
+# still lists ip-full as installed, which made the old
+# `ip -j link show | jsonfilter` check fail forever and killed a healthy
+# core after tun_timeout (2026-12-14). /sys flags need no external tool
+# beyond cat; plain `ip link show` (busybox can do it) is the fallback
+# for the unlikely case sysfs has no entry for the device.
+tun_device_online() {
+	local dev="$1" flags
+	case "$dev" in ''|*/*) return 1 ;; esac
+	if [ -r "/sys/class/net/$dev/flags" ]; then
+		flags=$(cat "/sys/class/net/$dev/flags" 2>/dev/null)
+		case "$flags" in
+			# IFF_UP is bit 0; same semantics as the old flags=[UP] check
+			0x*) [ $((flags & 1)) -eq 1 ] ;;
+			*) return 1 ;;
+		esac
+		return
+	fi
+	ip link show dev "$dev" 2>/dev/null | grep -q '[<,]UP[,>]'
+}
+
 boot_func() {
 	# prepare files
 	prepare_files
@@ -422,7 +444,7 @@ service_started() {
 		if [ "$tun_enable" = 1 ]; then
 			log "Proxy" "Waiting for tun device online within $tun_timeout seconds..."
 			while [ "$tun_timeout" -gt 0 ]; do
-				if ip -j link show dev "$tun_device" 2>/dev/null | jsonfilter -q -e "@[@['flags'][@='UP']]" > /dev/null 2>&1; then
+				if tun_device_online "$tun_device"; then
 					log "Proxy" "TUN device is online."
 					break
 				fi
